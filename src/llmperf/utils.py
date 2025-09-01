@@ -9,11 +9,31 @@ from typing import Any, Dict, Tuple
 import os
 import requests
 
+from collections import Counter
+import re
+import string
+import jieba
+import argparse
+from json_repair import json_repair
+
 from transformers import AutoTokenizer, LlamaTokenizerFast
+
+import configparser
+
+CONFIG_FILE = pathlib.Path(__file__).with_name("config.ini")
+
+config = configparser.ConfigParser()
+config.read(CONFIG_FILE, encoding="utf-8")
+
+MAX_NUM_OF_REQUESTS_PER_INPUT_LENGTH: int = config.getint("limits", "max_num_of_requests_per_input_length", fallback=1)
 
 RESULTS_VERSION = "2023-08-31"
 
-MAX_NUM_OF_REQUESTS_PER_INPUT_LENGTH = 10
+stopwords_path = pathlib.Path(__file__).parent.joinpath("stopwords.txt")
+STOPWORDS: list[str] = [i.strip() for i in stopwords_path.open('r', encoding='utf-8').readlines()]
+
+DOC_QA_PROMPT_PREFIX = "You will be asked a question after reading several passages. Please directly answer the question based on the given passages. DO NOT repeat the question. The answer should be within 10 words.\n The passages are:"
+DOC_QA_QUERY_PROMPT = "Please answer the question directly based on the given passages. DO NOT repeat the question. The answer should be within 10 words. \n The question is: "
 
 
 class LLMPerfResults:
@@ -60,68 +80,6 @@ def upload_to_s3(results_path: str, s3_path: str) -> None:
         print(result.stderr)
 
 
-# def randomly_sample_sonnet_lines_prompt(
-#     prompt_tokens_mean: int = 550,
-#     prompt_tokens_stddev: int = 250,
-#     expect_output_tokens: int = 150,
-#     tokenizer = LlamaTokenizerFast.from_pretrained(
-#         "hf-internal-testing/llama-tokenizer")
-# ) -> Tuple[str, int]:
-#     """Generate a prompt that randomly samples lines from a the shakespeare sonnet at sonnet.txt.
-
-#     Args:
-#         prompt_length_mean: The mean length of the prompt to generate.
-#         prompt_len_stddev: The standard deviation of the length of the prompt to generate.
-#         expect_output_tokens: The number of tokens to expect in the output. This is used to
-#         determine the length of the prompt. The prompt will be generated such that the output
-#         will be approximately this many tokens.
-
-#     Note:
-#         tokens will be counted from the sonnet using the Llama tokenizer. Using one tokenizer
-#         ensures a fairer comparison across different LLMs. For example, if gpt 3.5 tokenizes
-#         a prompt in less tokens than Llama2, then this will be reflected in the results since
-#         they will be fed identical prompts.
-
-#     Returns:
-#         A tuple of the prompt and the length of the prompt.
-#     """
-
-#     get_token_length = lambda text: len(tokenizer.encode(text))
-
-#     prompt = (
-#         "Randomly stream lines from the following text "
-#         f"with {expect_output_tokens} output tokens. "
-#         "Don't generate eos tokens:\n\n"
-#     )
-#     # get a prompt length that is at least as long as the base
-#     num_prompt_tokens = sample_random_positive_int(
-#         prompt_tokens_mean, prompt_tokens_stddev
-#     )
-#     while num_prompt_tokens < get_token_length(prompt):
-#         num_prompt_tokens = sample_random_positive_int(
-#             prompt_tokens_mean, prompt_tokens_stddev
-#         )
-#     remaining_prompt_tokens = num_prompt_tokens - get_token_length(prompt)
-#     sonnet_path = pathlib.Path(__file__).parent.resolve() / "sonnet.txt"
-#     with open(sonnet_path, "r") as f:
-#         sonnet_lines = f.readlines()
-#     random.shuffle(sonnet_lines)
-#     sampling_lines = True
-#     while sampling_lines:
-#         for line in sonnet_lines:
-#             line_to_add = line
-#             if remaining_prompt_tokens - get_token_length(line_to_add) < 0:
-#                 # This will cut off a line in the middle of a word, but that's ok since an
-#                 # llm should be able to handle that.
-#                 line_to_add = line_to_add[: int(math.ceil(remaining_prompt_tokens))]
-#                 sampling_lines = False
-#                 prompt += line_to_add
-#                 break
-#             prompt += line_to_add
-#             remaining_prompt_tokens -= get_token_length(line_to_add)
-#     return (prompt, num_prompt_tokens)
-
-
 def sample_random_positive_int(mean: int, stddev: int) -> int:
     """Sample random numbers from a gaussian distribution until a positive number is sampled.
 
@@ -149,10 +107,7 @@ def flatten_dict(d, parent_key="", sep="_"):
     return dict(items)
 
 
-def context_string_to_token_id_list(context: str, delimiter: str, use_delimiter: bool, tokenizer):
-    if not use_delimiter:
-        return tokenizer.encode(context)[1:]
-    # use delimiter
+def split_passages(context: str):
     import re
     passages = re.split(r"(Passage \d+:\n)", context)
     passages = [p for p in passages if p.strip()]
@@ -160,6 +115,13 @@ def context_string_to_token_id_list(context: str, delimiter: str, use_delimiter:
     for i in range(len(passages)):
         if i % 2 == 0:
             all_passages.append(passages[i] + passages[i + 1])
+    return all_passages
+
+
+def context_string_to_token_id_list(context: str, delimiter: str, use_delimiter: bool, tokenizer):
+    if not use_delimiter:
+        return tokenizer.encode(context)[1:]
+    all_passages = split_passages(context)
     random.shuffle(all_passages)
     result = tokenizer.encode(delimiter)[1:]
     for passage in all_passages:
@@ -168,156 +130,148 @@ def context_string_to_token_id_list(context: str, delimiter: str, use_delimiter:
     return result
 
 
-def get_prompts_from_dataset_files(
-    dataset_file_names,
+def get_prompts_for_dumping(
+    dataset_file_name,
     tokenizer,
     mean_output_tokens=500,
     stddev_output_tokens=100,
-    context_length=4,
     delimiter=" # # ",
     use_delimiter=False,
-    is_dump=True,
 ):
-    get_token_ids_list = lambda text: tokenizer.encode(text)
-    dataset_file_name_list = [str(context_length) + "k.jsonl"]
     prompts = []
     num_output_tokens_list = []
     ground_truths_list = []
     questions_list = []
-    for dataset_file in dataset_file_name_list:
-        local_prompts_file_path = pathlib.Path(__file__).parent.resolve() / dataset_file
-        with open(local_prompts_file_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    try:
-                        data = json.loads(line)
-                        if not use_delimiter or data["context"].startswith("Passage "):
-                            context_token_ids = context_string_to_token_id_list(context=data["context"], delimiter=delimiter, use_delimiter=use_delimiter, tokenizer=tokenizer)
-                            suffix_token_ids = get_token_ids_list(" Please answer the following question according to the passage above. The question is: " + data["input"]) if not is_dump else []
-                            prompt_token_ids = context_token_ids + suffix_token_ids
-                            prompts.append((prompt_token_ids, len(prompt_token_ids)))
-                            num_output_tokens_list.append(
-                                sample_random_positive_int(
-                                    mean_output_tokens, stddev_output_tokens
-                                )
-                            )
-                            ground_truths_list.append(data["answers"])
-                            questions_list.append(data["input"])
-                            if len(prompts) >= MAX_NUM_OF_REQUESTS_PER_INPUT_LENGTH:
-                                break
-                        else:
-                            continue
-                    except json.JsonDecodeError as e:
-                        print(f"Error decoding JSON: {e}")
+
+    all_chunk_string_list = []
+    num_of_requests = 0
+
+    local_prompts_file_path = pathlib.Path(__file__).parent.resolve() / (dataset_file_name + ".jsonl")
+    with open(local_prompts_file_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                try:
+                    data = json.loads(line)
+                    if data["context"].startswith("Passage "):
+                        all_passages = split_passages(context=data["context"])
+                        all_chunk_string_list += all_passages
+                        num_of_requests += 1
+                        if num_of_requests >= MAX_NUM_OF_REQUESTS_PER_INPUT_LENGTH:
+                            break
+                except json.JsonDecodeError as e:
+                    print(f"Error decoding JSON: {e}")
+
+
+    prompt_prefix_token_ids = tokenizer.encode(DOC_QA_PROMPT_PREFIX)[1:]
+    special_str_token_ids = tokenizer.encode(delimiter)[1:]
+
+    prompts.append((special_str_token_ids + prompt_prefix_token_ids + special_str_token_ids, len(special_str_token_ids + prompt_prefix_token_ids + special_str_token_ids)))
+    num_output_tokens_list.append(1)
+    ground_truths_list.append("")
+    questions_list.append("")
+
+    for chunk_string in all_chunk_string_list:
+        chunk_token_ids = special_str_token_ids + tokenizer.encode(chunk_string)[1:] + special_str_token_ids
+        prompts.append((chunk_token_ids, len(chunk_token_ids)))
+        num_output_tokens_list.append(1)
+        ground_truths_list.append("")
+        questions_list.append("")
 
     return prompts, num_output_tokens_list, ground_truths_list, questions_list
 
 
-# def get_messages_from_dataset_files(
-#     dataset_file_names,
-#     tokenizer,
-#     mean_output_tokens=500,
-#     stddev_output_tokens=100,
-#     context_length=4,
-#     delimiter=" # # ",
-#     use_delimiter=False,
-# ):
-#     get_token_length = lambda text: len(tokenizer.encode(text))
-#     dataset_file_name_list = [str(context_length) + "k.jsonl"]
-#     messages = []
-#     num_output_tokens_list = []
-#     ground_truths_list = []
-#     questions_list = []
-#     for dataset_file in dataset_file_name_list:
-#         local_prompts_file_path = pathlib.Path(__file__).parent.resolve() / dataset_file
-#         with open(local_prompts_file_path, "r", encoding="utf-8") as f:
-#             for line in f:
-#                 line = line.strip()
-#                 if line:
-#                     try:
-#                         data = json.loads(line)
-#                         if not use_delimiter or data["context"].startswith("Passage "):
-#                             prompt = (
-#                                 transfer_context_with_delimiter(
-#                                     context=data["context"],
-#                                     delimiter=delimiter,
-#                                     use_delimiter=use_delimiter,
-#                                 )
-#                                 + " Please answer the following question according to the passages above. The question is: "
-#                                 + data["input"]
-#                             )
-#                             message = [
-#                                 # {"role": "system", "content": ""},
-#                                 {"role": "user", "content": prompt},
-#                             ]
-#                             messages.append((message, get_token_length(prompt)))
-#                             num_output_tokens_list.append(
-#                                 sample_random_positive_int(
-#                                     mean_output_tokens, stddev_output_tokens
-#                                 )
-#                             )
-#                             ground_truths_list.append(data["answers"])
-#                             questions_list.append(data["input"])
-#                             if len(messages) >= MAX_NUM_OF_REQUESTS_PER_INPUT_LENGTH:
-#                                 break
-#                         else:
-#                             continue
-#                     except json.JSONDecodeError as e:
-#                         print(f"Error decoding json: {e}")
+def get_prompts_from_dataset_files(
+    dataset_file_name,
+    tokenizer,
+    mean_output_tokens=500,
+    stddev_output_tokens=100,
+    delimiter=" # # ",
+    use_delimiter=False,
+):
+    get_token_ids_list = lambda text: tokenizer.encode(text)
+    prompts = []
+    num_output_tokens_list = []
+    ground_truths_list = []
+    questions_list = []
+    local_prompts_file_path = pathlib.Path(__file__).parent.resolve() / (dataset_file_name + ".jsonl")
+    with open(local_prompts_file_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                try:
+                    data = json.loads(line)
+                    if not use_delimiter or data["context"].startswith("Passage "):
+                        prompt_prefix_token_ids = tokenizer.encode(delimiter)[1:] + tokenizer.encode(DOC_QA_PROMPT_PREFIX)[1:]
+                        context_token_ids = context_string_to_token_id_list(context=data["context"], delimiter=delimiter, use_delimiter=use_delimiter, tokenizer=tokenizer)
+                        # suffix_token_ids = get_token_ids_list("[INST] " + DOC_QA_QUERY_PROMPT + data["input"] + "[/INST]")
+                        suffix_token_ids = get_token_ids_list(DOC_QA_QUERY_PROMPT + data["input"])
+                        prompt_token_ids = prompt_prefix_token_ids + context_token_ids + suffix_token_ids
+                        prompts.append((prompt_token_ids, len(prompt_token_ids)))
+                        num_output_tokens_list.append(
+                            sample_random_positive_int(
+                                mean_output_tokens, stddev_output_tokens
+                            )
+                        )
+                        ground_truths_list.append(data["answers"][0])
+                        questions_list.append(data["input"])
+                        if len(prompts) >= MAX_NUM_OF_REQUESTS_PER_INPUT_LENGTH:
+                            break
+                    else:
+                        continue
+                except json.JsonDecodeError as e:
+                    print(f"Error decoding JSON: {e}")
 
-#     return messages, num_output_tokens_list, ground_truths_list, questions_list
+    return prompts, num_output_tokens_list, ground_truths_list, questions_list
 
+def normalize_text(text: str) -> str:
+    pattern = r'[\u3000-\u303F\uFF00-\uFFEF' + re.escape(string.punctuation) + ']'
+    text = re.sub(pattern, '', text)
+    text = re.sub(r"\b(a|an|the)\b", '', text)
+    words = jieba.lcut(text)
+    words = [word.strip().lower() for word in words]
+    filtered_words = [word for word in words if word not in STOPWORDS and word != ""]
+    text = ' '.join(map(str, filtered_words))
+    return text
 
-# def read_txt_line(file_path, line_number):
-#     if line_number < 0:
-#         raise ValueError("line number must start at 0")
-#     with open(file_path, "r", encoding="utf-8") as file:
-#         current_line = 0
-#         for line in file:
-#             if current_line == line_number:
-#                 return line.strip()
-#             current_line += 1
-#     raise ValueError(f"The {line_number}^th line does not exist in file {file_path}")
+# def normalize_text(text: str) -> str:
 
+#     def remove_articles(text):
+#         return re.sub(r"\b(a|an|the)\b", " ", text)
+    
+#     def white_space_fix(text):
+#         return " ".join(text.split())
+    
+#     def remove_punc(text):
+#         exclude = set(string.punctuation)
+#         return "".join(ch for ch in text if ch not in exclude)
+    
+#     def lower(text):
+#         return text.lower()
+    
+#     return white_space_fix(remove_articles(remove_punc(lower(text))))
 
-# def get_messages_from_multi_turn_dataset_files(
-#     round,
-#     past_llm_output,
-#     past_message,
-#     dataset_file_names,
-#     tokenizer,
-#     mean_output_tokens=500,
-#     stddev_output_tokens=100,
-# ):
-#     get_token_length = lambda text: len(tokenizer.decode(text))
-#     dataset_file_name_list = dataset_file_names.split(",")
-#     messages = []
-#     num_output_tokens_list = []
-#     for dataset_file in dataset_file_name_list:
-#         local_prompts_file_path = pathlib.Path(__file__).parent.resolve() / dataset_file
-#         past_inputs = past_message[0]
-#         past_len = past_message[1]
-#         past_inputs.append({"role": "system", "content": past_llm_output})
-#         next_user_input = read_txt_line(local_prompts_file_path, round)
-#         past_inputs.append({"role": "user", "content": next_user_input})
-#         messages.append(
-#             (
-#                 past_inputs,
-#                 past_len
-#                 + get_token_length(past_llm_output)
-#                 + get_token_length(next_user_input),
-#             )
-#         )
-#         num_output_tokens_list.append(
-#             sample_random_positive_int(mean_output_tokens, stddev_output_tokens)
-#         )
+def f1_scores(llm_outputs: list[str], ground_truths: list[str]) -> list[float]:
+    results = []
+    for llm_output, ground_truth in zip(llm_outputs, ground_truths):
+        llm_output_tokens = normalize_text(llm_output).split()
+        ground_truth_tokens = normalize_text(ground_truth).split()
+        common = Counter(llm_output_tokens) & Counter(ground_truth_tokens)
+        num_same = sum(common.values())
+        if num_same == 0:
+            results.append(0)
+        else:
+            precision = 1.0 * num_same / len(llm_output_tokens)
+            recall = 1.0 * num_same / len(ground_truth_tokens)
+            results.append((2 * precision * recall) / (precision + recall))
+    return results
 
-#     return messages, num_output_tokens_list
+def get_f1_score(llm_outputs: list[str], ground_truths: list[str]):
+    all_f1_score = f1_scores(llm_outputs, ground_truths)
+    return sum(all_f1_score) / len(all_f1_score)
 
-
-def get_accuracy(
-    questions: list[str], ground_truths: list[list[str]], llm_outputs: list[str], model_alias: str
+def get_semantic_similarity(
+    questions: list[str], ground_truths: list[str], llm_outputs: list[str], model_alias: str
 ):
     address = os.environ.get("OPENAI_API_BASE")
     if not address:
@@ -331,15 +285,28 @@ def get_accuracy(
     if not address.endswith("/"):
         address = address + "/"
     address += "chat/completions"
-    for question, ground_truth_list, llm_output in zip(questions, ground_truths, llm_outputs):
+
+    all_similarities = []
+
+    for question, ground_truth, llm_output in zip(questions, ground_truths, llm_outputs):
         content = ("Now you need to evaluate the degree of relevance of the <predicted_answer> and the <annotated_answer> to the <question>, and then give an integer between 0 and 100. 0 implies that <predicted_answer> is completely unrelated to <annotated_answer>, and 100 implies that these two are completely related. \n"
                     "Please give your output in JSON format. Only include 'score' as the key, together with an integer between 0 and 100. Please give your output in the format {'score': xxx}, and DON'T give any other information. \n"
-                    f"The question is: {question}, <annotated_answer> is: {ground_truth_list[0]}, and <predicted_answer> is: {llm_output}")
+                    f"The question is: {{{question}}}, <annotated_answer> is: {{{ground_truth}}}, and <predicted_answer> is: {{{llm_output}}}")
         messages = [{"role": "user", "content": content}]
         data = {"model": model_alias, "messages": messages}
-        # response = requests.post(address, json=data, headers=headers)
-        # response.raise_for_status()
-        # content_str = response.json()["choices"][0]["message"]["content"]
-
-        # TODO: post-process <content_str> and calculate mean accuracy
-    return 0.5
+        response = requests.post(address, json=data, headers=headers)
+        response.raise_for_status()
+        content_str = response.json()["choices"][0]["message"]["content"]
+        try:
+            content_str = content_str.strip()
+            content_str = content_str[content_str.find("{") : content_str.rfind("}") + 1]
+            output_dict: dict = json_repair.loads(content_str)
+            similarity_score = output_dict["score"]
+            all_similarities.append(similarity_score)
+        except Exception as e:
+            print(f"content_str: {content_str}")
+            print(f"Error happened: {e}")
+    print(f"length of all similarities: {len(all_similarities)}")
+    if len(all_similarities) == 0:
+        return 0
+    return sum(all_similarities) / len(all_similarities)

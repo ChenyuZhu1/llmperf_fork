@@ -126,6 +126,7 @@ class OpenAIChatCompletionsClient(LLMClient):
             output_throughput = tokens_received / total_request_time
 
         except Exception as e:
+            metrics[common_metrics.E2E_LAT] = 1
             metrics[common_metrics.ERROR_MSG] = error_msg
             metrics[common_metrics.ERROR_CODE] = error_response_code
             print(f"Warning Or Error: {e}")

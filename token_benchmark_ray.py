@@ -15,11 +15,10 @@ from llmperf import common_metrics
 from llmperf.common import SUPPORTED_APIS, construct_clients
 from llmperf.models import RequestConfig
 from llmperf.requests_launcher import RequestsLauncher
-from llmperf.utils import (  # randomly_sample_sonnet_lines_prompt,
+from llmperf.utils import (
     LLMPerfResults,
-    get_accuracy,
-    # get_messages_from_dataset_files,
-    # get_messages_from_multi_turn_dataset_files,
+    get_f1_score,
+    get_prompts_for_dumping,
     get_prompts_from_dataset_files,
     sample_random_positive_int,
 )
@@ -28,9 +27,6 @@ from transformers import AutoTokenizer, LlamaTokenizerFast
 
 
 def get_token_throughput_latencies(
-    # round: int,
-    # past_llm_output: str,
-    # past_message: Tuple[List[Dict], int],
     model: str,
     model_path: str,
     mean_input_tokens: int,
@@ -42,9 +38,7 @@ def get_token_throughput_latencies(
     max_num_completed_requests: int = 500,
     test_timeout_s=90,
     llm_api="openai",
-    dataset_file_names="",
-    scenario="",
-    context_length=4,
+    dataset_file_name="",
     delimiter: str = " # # ",
     use_delimiter: bool = False,
     is_dump: bool = True,
@@ -70,7 +64,6 @@ def get_token_throughput_latencies(
         (e.g. throughput, latencies, etc.)
         The individual metrics for each request.
     """
-    # random.seed(11111)
 
     tokenizer = AutoTokenizer.from_pretrained(model_path)
     get_token_length = lambda text: len(tokenizer.encode(text))
@@ -81,47 +74,33 @@ def get_token_throughput_latencies(
     completed_requests_lock = threading.Lock()
     completed_requests = []
     num_completed_requests = 0
-
     num_output_tokens_list = []
-    # messages = []
     prompts = []
 
-    # for i in range(max_num_completed_requests):
-    #     num_output_tokens = (sample_random_positive_int(
-    #         mean_output_tokens, stddev_output_tokens
-    #     ))
-    #     num_output_tokens_list.append(num_output_tokens)
-
-    #     prompts.append(randomly_sample_sonnet_lines_prompt(
-    #         prompt_tokens_mean=mean_input_tokens,
-    #         prompt_tokens_stddev=stddev_input_tokens,
-    #         expect_output_tokens=num_output_tokens,
-    #         tokenizer=tokenizer
-    #     ))
-
-    # if scenario == "doc-qa":
-    prompts, num_output_tokens_list, ground_truths_list, questions_list = (
-        get_prompts_from_dataset_files(
-            dataset_file_names=dataset_file_names,
-            tokenizer=tokenizer,
-            mean_output_tokens=mean_output_tokens,
-            stddev_output_tokens=stddev_output_tokens,
-            context_length=context_length,
-            delimiter=delimiter,
-            use_delimiter=use_delimiter,
-            is_dump=is_dump,
+    if is_dump:
+        prompts, num_output_tokens_list, ground_truths_list, questions_list = (
+            get_prompts_for_dumping(
+                dataset_file_name=dataset_file_name,
+                tokenizer=tokenizer,
+                mean_output_tokens=mean_output_tokens,
+                stddev_output_tokens=stddev_output_tokens,
+                # context_length=context_length,
+                delimiter=delimiter,
+                use_delimiter=use_delimiter,
+            )
         )
-    )
-    # else:
-    #     prompts, num_output_tokens_list = get_messages_from_multi_turn_dataset_files(
-    #         round=round,
-    #         past_llm_output=past_llm_output,
-    #         past_message=past_message,
-    #         dataset_file_names=dataset_file_names,
-    #         tokenizer=tokenizer,
-    #         mean_output_tokens=mean_output_tokens,
-    #         stddev_output_tokens=stddev_output_tokens,
-    #     )
+
+    else:
+        prompts, num_output_tokens_list, ground_truths_list, questions_list = (
+            get_prompts_from_dataset_files(
+                dataset_file_name=dataset_file_name,
+                tokenizer=tokenizer,
+                mean_output_tokens=mean_output_tokens,
+                stddev_output_tokens=stddev_output_tokens,
+                delimiter=delimiter,
+                use_delimiter=use_delimiter,
+            )
+        )
 
     max_num_completed_requests = len(prompts)
 
@@ -148,7 +127,6 @@ def get_token_throughput_latencies(
             request_config = RequestConfig(
                 model=model,
                 prompt=prompts[request_index],
-                # message=messages[request_index],
                 sampling_params=default_sampling_params,
                 llm_api=llm_api,
             )
@@ -158,7 +136,6 @@ def get_token_throughput_latencies(
             all_metrics = []
             for out in outs:
                 request_metrics, gen_text, _ = out
-                # print(f"gen_text: {gen_text}")
                 llm_outputs.append(gen_text)
                 num_output_tokens = get_token_length(gen_text)
                 with completed_requests_lock:
@@ -225,31 +202,38 @@ def get_token_throughput_latencies(
                 )
                 completed_requests.extend(request_metrics)
 
-    print(f"\Results for token benchmark for {model} queried with the {llm_api} api.\n")
+    metadata = {}
 
-    ret = metrics_summary(
-        completed_requests,
-        start_time,
-        end_time,
-        llm_outputs,
-        ground_truths_list,
-        questions_list,
-        model_alias=model,
-    )
+    if is_dump:
+        print("Build KVCache finishes")
 
-    metadata = {
-        "model": model,
-        "mean_input_tokens": mean_input_tokens,
-        "stddev_input_tokens": stddev_input_tokens,
-        "mean_output_tokens": mean_output_tokens,
-        "stddev_output_tokens": stddev_output_tokens,
-        "num_concurrent_requests": num_concurrent_requests,
-        "additional_sampling_params": additional_sampling_params,
-    }
+    else:
 
-    metadata["results"] = ret
+        print(f"\Results for token benchmark for {model} queried with the {llm_api} api.\n")
 
-    return metadata, completed_requests, prompts, llm_outputs
+        ret = metrics_summary(
+            completed_requests,
+            start_time,
+            end_time,
+            llm_outputs,
+            ground_truths_list,
+            questions_list,
+            model_alias=model,
+        )
+
+        metadata = {
+            "model": model,
+            "mean_input_tokens": mean_input_tokens,
+            "stddev_input_tokens": stddev_input_tokens,
+            "mean_output_tokens": mean_output_tokens,
+            "stddev_output_tokens": stddev_output_tokens,
+            "num_concurrent_requests": num_concurrent_requests,
+            "additional_sampling_params": additional_sampling_params,
+        }
+
+        metadata["results"] = ret
+
+    return metadata, completed_requests, prompts, llm_outputs, questions_list
 
 
 def metrics_summary(
@@ -257,7 +241,7 @@ def metrics_summary(
     start_time: int,
     end_time: int,
     llm_outputs: list[str],
-    ground_truths_list: list[list[str]],
+    ground_truths_list: list[str],
     questions_list: list[str],
     model_alias: str,
 ) -> Dict[str, Any]:
@@ -315,17 +299,17 @@ def metrics_summary(
         quantiles_reformatted_keys = {}
         for quantile, value in quantiles.items():
             reformatted_key = f"p{int(quantile * 100)}"
-            print(f"    {reformatted_key} = {value}")
+            # print(f"    {reformatted_key} = {value}")
             quantiles_reformatted_keys[reformatted_key] = value
         ret[key]["quantiles"] = quantiles_reformatted_keys
         mean = series.mean()
         print(f"    mean = {mean}")
         ret[key]["mean"] = mean
-        print(f"    min = {series.min()}")
+        # print(f"    min = {series.min()}")
         ret[key]["min"] = series.min()
-        print(f"    max = {series.max()}")
+        # print(f"    max = {series.max()}")
         ret[key]["max"] = series.max()
-        print(f"    stddev = {series.std()}")
+        # print(f"    stddev = {series.std()}")
         ret[key]["stddev"] = series.std()
 
     ret[common_metrics.NUM_REQ_STARTED] = len(metrics)
@@ -334,7 +318,7 @@ def metrics_summary(
     num_errors = len(error_codes)
     ret[common_metrics.ERROR_RATE] = num_errors / len(metrics) if len(metrics) else 0
     ret[common_metrics.NUM_ERRORS] = num_errors
-    print(f"Number Of Errored Requests: {num_errors}")
+    # print(f"Number Of Errored Requests: {num_errors}")
     error_code_frequency = dict(error_codes.value_counts())
     if num_errors:
         error_code_frequency = dict(error_codes.value_counts())
@@ -346,25 +330,24 @@ def metrics_summary(
         common_metrics.NUM_OUTPUT_TOKENS
     ].sum() / (end_time - start_time)
 
-    print(f"Overall Output Throughput: {overall_output_throughput}")
+    # print(f"Overall Output Throughput: {overall_output_throughput}")
     ret[common_metrics.OUTPUT_THROUGHPUT] = overall_output_throughput
 
     num_completed_requests = len(df_without_errored_req)
     num_completed_requests_per_min = (
         num_completed_requests / (end_time - start_time) * 60
     )
-    print(f"Number Of Completed Requests: {num_completed_requests}")
-    print(f"Completed Requests Per Minute: {num_completed_requests_per_min}")
+    # print(f"Number Of Completed Requests: {num_completed_requests}")
+    # print(f"Completed Requests Per Minute: {num_completed_requests_per_min}")
 
     ret[common_metrics.NUM_COMPLETED_REQUESTS] = num_completed_requests
     ret[common_metrics.COMPLETED_REQUESTS_PER_MIN] = num_completed_requests_per_min
 
-    ret[common_metrics.ACCURACY] = get_accuracy(
-        questions=questions_list,
+    ret[common_metrics.ACCURACY] = get_f1_score(
         ground_truths=ground_truths_list,
         llm_outputs=llm_outputs,
-        model_alias=model_alias,
     )
+    
     print(f"Mean accuracy: {ret[common_metrics.ACCURACY]}")
 
     return ret
@@ -384,15 +367,11 @@ def run_token_benchmark(
     additional_sampling_params: str,
     results_dir: str,
     user_metadata: Dict[str, Any],
-    dataset_file_names: str,
-    scenario: str,
-    max_round: int,
-    context_length: int,
-    connector: str,
-    device: str,
+    dataset_file_name: str,
     delimiter: str,
     use_delimiter: bool,
     is_dump: bool,
+    is_raw_reasoning: bool,
 ):
     """
     Args:
@@ -417,21 +396,8 @@ def run_token_benchmark(
             " because of the prompting logic right now"
         )
 
-    # llm_outputs = [""]
-    # prompts = [([], 0)]
-
-    # rounds = []
-    ttft_means = []
-
-    if scenario == "doc-qa":
-        max_round = 1
-
-    # for rnd in range(max_round):
-    summary, individual_responses, prompts, llm_outputs = (
+    summary, individual_responses, prompts, llm_outputs, questions_list = (
         get_token_throughput_latencies(
-            # round=rnd,
-            # past_llm_output=llm_outputs[0],
-            # past_message=prompts[0],
             model=model,
             model_path=model_path,
             llm_api=llm_api,
@@ -443,56 +409,42 @@ def run_token_benchmark(
             stddev_output_tokens=stddev_output_tokens,
             num_concurrent_requests=num_concurrent_requests,
             additional_sampling_params=json.loads(additional_sampling_params),
-            dataset_file_names=dataset_file_names,
-            scenario=scenario,
-            context_length=context_length,
+            dataset_file_name=dataset_file_name,
             delimiter=delimiter,
             use_delimiter=use_delimiter,
             is_dump=is_dump,
         )
     )
-    # rounds.append(rnd)
-    ttft_means.append(summary["results"][common_metrics.TTFT]["mean"])
 
-    # if scenario == "doc-qa":
-    result_to_save = [{"mean ttft": ttft_means[0]}]
-    with open(
-        results_dir
-        + "/docqa_TTFT_"
-        + str(context_length)
-        + "k_"
-        + os.path.basename(model_path)
-        + "_"
-        + connector
-        + "_connector_"
-        + device
-        + ".jsonl",
-        "a",
-        encoding="utf-8",
-    ) as file:
-        json.dump(result_to_save, file, ensure_ascii=False)
-        file.write("\n")
+    if not is_dump:
+        result_to_save = [{"setting": "raw reasoning" if is_raw_reasoning else "use cache", 
+                           "mean ttft": summary["results"][common_metrics.TTFT]["mean"],
+                           "mean accuracy": summary["results"][common_metrics.ACCURACY]}]
+        with open(
+            results_dir
+            + "/docqa_statistics_"
+            + str(dataset_file_name)
+            + "_"
+            + os.path.basename(model_path)
+            + ".jsonl",
+            "a",
+            encoding="utf-8",
+        ) as result_file:
+            json.dump(result_to_save, result_file, ensure_ascii=False)
+            result_file.write("\n")
 
-    # if scenario == "multi-turn-dialogue":
+        llm_output_file_name_prefix = results_dir + "/docqa_outputs_" + str(dataset_file_name) + "_" + os.path.basename(model_path)
+        if is_raw_reasoning:
+            llm_output_file_name = llm_output_file_name_prefix + "_raw_reasoning.jsonl"
+        else:
+            llm_output_file_name = llm_output_file_name_prefix + "_use_cache.jsonl"
 
-    #     import matplotlib.pyplot as plt
+        with open(llm_output_file_name, "a", encoding="utf-8") as llm_output_file:
+            for llm_output, question in zip(llm_outputs, questions_list):
+                output_to_save = [{"question": question, "output": llm_output}]
+                json.dump(output_to_save, llm_output_file, ensure_ascii=False)
+                llm_output_file.write("\n")
 
-    #     plt.plot(rounds, ttft_means, marker="o")
-    #     plt.title("TTFT_curve_multi_turn_dialogue")
-    #     plt.xlabel("round")
-    #     plt.ylabel("TTFT")
-    #     plt.grid(True)
-    #     plt.legend(["stub_12_0802"])
-    #     plt.savefig(
-    #         results_dir
-    #         + "/multi_turn_dialogue_TTFT_"
-    #         + os.path.basename(model_path)
-    #         + "_"
-    #         + connector
-    #         + "_connector_"
-    #         + device
-    #         + ".png"
-    #     )
 
 
 args = argparse.ArgumentParser(
@@ -538,7 +490,7 @@ args.add_argument(
 args.add_argument(
     "--stddev-output-tokens",
     type=int,
-    default=80,
+    default=1,
     help=(
         "The stdandard deviation on the number of tokens to generate per llm request. "
         "(default: %(default)s)"
@@ -547,13 +499,13 @@ args.add_argument(
 args.add_argument(
     "--num-concurrent-requests",
     type=int,
-    default=10,
+    default=1,
     help=("The number of concurrent requests to send (default: %(default)s)"),
 )
 args.add_argument(
     "--timeout",
     type=int,
-    default=90,
+    default=3600,
     help="The amount of time to run the load test for. (default: %(default)s)",
 )
 args.add_argument(
@@ -603,43 +555,10 @@ args.add_argument(
 )
 
 args.add_argument(
-    "--dataset-file-names",
+    "--dataset-file-name",
     type=str,
-    default="",
-    help=("Names of the dataset files. Use commas to separate multiple names. "),
-)
-
-args.add_argument(
-    "--scenario",
-    type=str,
-    default="",
-    help=(
-        "Scenario for current test. Only supports 'multi-turn-dialogue' and 'doc-qa'. "
-    ),
-)
-
-args.add_argument(
-    "--max-round",
-    type=int,
-    default=1,
-    help=(
-        "Maximum number of rounds in the scenario of multi-turnl dialogue. Can be not set if scenario==doc-qa. "
-    ),
-)
-
-args.add_argument(
-    "--context-length",
-    type=int,
-    default=4,
-    help=(
-        "Context length to measure the performance. Unit: K tokens. Only supports 2/4/8/16/32/64 now. "
-    ),
-)
-
-args.add_argument("--connector", type=str, required=True, help=("Connector to use"))
-
-args.add_argument(
-    "--device", type=str, required=True, help=("Compute Device to use: GPU/NPU")
+    required=True,
+    help=("Name of the dataset file. "),
 )
 
 args.add_argument(
@@ -663,12 +582,16 @@ args.add_argument(
     help=("Whether just for dumping KVCache. ")
 )
 
+args.add_argument(
+    "--is-raw-reasoning",
+    action="store_true",
+    help=("Whether raw reasoning or using KVCache")
+)
+
 if __name__ == "__main__":
     env_vars = dict(os.environ)
     ray.init(runtime_env={"env_vars": env_vars})
     args = args.parse_args()
-
-    assert args.scenario == "multi-turn-dialogue" or args.scenario == "doc-qa"
 
     # Parse user metadata.
     user_metadata = {}
@@ -691,13 +614,9 @@ if __name__ == "__main__":
         additional_sampling_params=args.additional_sampling_params,
         results_dir=args.results_dir,
         user_metadata=user_metadata,
-        dataset_file_names=args.dataset_file_names,
-        scenario=args.scenario,
-        max_round=args.max_round,
-        context_length=args.context_length,
-        connector=args.connector,
-        device=args.device,
+        dataset_file_name=args.dataset_file_name,
         delimiter=args.delimiter,
         use_delimiter=args.use_delimiter,
         is_dump=args.is_dump,
+        is_raw_reasoning=args.is_raw_reasoning,
     )

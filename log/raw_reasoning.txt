@@ -1,0 +1,104 @@
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/dist-packages/urllib3/connection.py", line 198, in _new_conn
+    sock = connection.create_connection(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/urllib3/util/connection.py", line 85, in create_connection
+    raise err
+  File "/usr/local/lib/python3.12/dist-packages/urllib3/util/connection.py", line 73, in create_connection
+    sock.connect(sa)
+ConnectionRefusedError: [Errno 111] Connection refused
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/dist-packages/urllib3/connectionpool.py", line 787, in urlopen
+    response = self._make_request(
+               ^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/urllib3/connectionpool.py", line 493, in _make_request
+    conn.request(
+  File "/usr/local/lib/python3.12/dist-packages/urllib3/connection.py", line 494, in request
+    self.endheaders()
+  File "/usr/lib/python3.12/http/client.py", line 1333, in endheaders
+    self._send_output(message_body, encode_chunked=encode_chunked)
+  File "/usr/lib/python3.12/http/client.py", line 1093, in _send_output
+    self.send(msg)
+  File "/usr/lib/python3.12/http/client.py", line 1037, in send
+    self.connect()
+  File "/usr/local/lib/python3.12/dist-packages/urllib3/connection.py", line 325, in connect
+    self.sock = self._new_conn()
+                ^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/urllib3/connection.py", line 213, in _new_conn
+    raise NewConnectionError(
+urllib3.exceptions.NewConnectionError: <urllib3.connection.HTTPConnection object at 0x7f57f691f680>: Failed to establish a new connection: [Errno 111] Connection refused
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/dist-packages/requests/adapters.py", line 667, in send
+    resp = conn.urlopen(
+           ^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/urllib3/connectionpool.py", line 841, in urlopen
+    retries = retries.increment(
+              ^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/urllib3/util/retry.py", line 519, in increment
+    raise MaxRetryError(_pool, url, reason) from reason  # type: ignore[arg-type]
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+urllib3.exceptions.MaxRetryError: HTTPConnectionPool(host='localhost', port=9884): Max retries exceeded with url: /v1/chat/completions (Caused by NewConnectionError('<urllib3.connection.HTTPConnection object at 0x7f57f691f680>: Failed to establish a new connection: [Errno 111] Connection refused'))
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/Klukowski/llmperf_fork/warm_up.py", line 36, in <module>
+    run(ip, port, model)
+  File "/home/Klukowski/llmperf_fork/warm_up.py", line 12, in run
+    response = requests.post(url, json=data, headers=headers)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/requests/api.py", line 115, in post
+    return request("post", url, data=data, json=json, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/requests/api.py", line 59, in request
+    return session.request(method=method, url=url, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/requests/sessions.py", line 589, in request
+    resp = self.send(prep, **send_kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/requests/sessions.py", line 703, in send
+    r = adapter.send(request, **kwargs)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/requests/adapters.py", line 700, in send
+    raise ConnectionError(e, request=request)
+requests.exceptions.ConnectionError: HTTPConnectionPool(host='localhost', port=9884): Max retries exceeded with url: /v1/chat/completions (Caused by NewConnectionError('<urllib3.connection.HTTPConnection object at 0x7f57f691f680>: Failed to establish a new connection: [Errno 111] Connection refused'))
+/home/Klukowski/llmperf_fork/token_benchmark_ray.py:212: SyntaxWarning: invalid escape sequence '\R'
+  print(f"\Results for token benchmark for {model} queried with the {llm_api} api.\n")
+2025-08-28 21:56:10,876	INFO worker.py:1917 -- Started a local Ray instance.
+  0%|          | 0/200 [00:00<?, ?it/s]Exception in thread Thread-2 (launch_request):
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+    self.run()
+  File "/usr/lib/python3.12/threading.py", line 1012, in run
+    self._target(*self._args, **self._kwargs)
+  File "/home/Klukowski/llmperf_fork/token_benchmark_ray.py", line 144, in launch_request
+    request_metrics[
+ZeroDivisionError: division by zero
+  0%|          | 0/200 [00:01<?, ?it/s]
+\Results for token benchmark for /home/models/AI-ModelScope/Mistral-7B-Instruct-v0.2 queried with the openai api.
+
+[36m(OpenAIChatCompletionsClient pid=1336954)[0m Warning Or Error: HTTPConnectionPool(host='localhost', port=9884): Max retries exceeded with url: /v1/completions (Caused by NewConnectionError('<urllib3.connection.HTTPConnection object at 0x7fd950236720>: Failed to establish a new connection: [Errno 111] Connection refused'))
+[36m(OpenAIChatCompletionsClient pid=1336954)[0m -1
+Traceback (most recent call last):
+  File "/home/Klukowski/llmperf_fork/token_benchmark_ray.py", line 603, in <module>
+    run_token_benchmark(
+  File "/home/Klukowski/llmperf_fork/token_benchmark_ray.py", line 400, in run_token_benchmark
+    get_token_throughput_latencies(
+  File "/home/Klukowski/llmperf_fork/token_benchmark_ray.py", line 214, in get_token_throughput_latencies
+    ret = metrics_summary(
+          ^^^^^^^^^^^^^^^^
+  File "/home/Klukowski/llmperf_fork/token_benchmark_ray.py", line 283, in metrics_summary
+    df_without_errored_req = df[df[common_metrics.ERROR_CODE].isna()]
+                                ~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/pandas/core/frame.py", line 4107, in __getitem__
+    indexer = self.columns.get_loc(key)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/pandas/core/indexes/range.py", line 417, in get_loc
+    raise KeyError(key)
+KeyError: 'error_code'

@@ -3,14 +3,15 @@
 model_path=""
 model_alias=""
 results_dir=""
-sizes=""
-ip=""
-port=""
-connector=""
-device=""
+dataset_file=""
+ip_1=""
+port_1=""
+ip_2=""
+port_2=""
 delimiter=""
+log_dir="log"
 
-while getopts ":m:a:d:l:i:p:c:b:s:" opt; do
+while getopts ":m:a:d:f:i:j:p:q:l:s:" opt; do
     case $opt in
         m)
             model_path=$OPTARG
@@ -21,32 +22,35 @@ while getopts ":m:a:d:l:i:p:c:b:s:" opt; do
         d)
             results_dir=$OPTARG
             ;;
-        l)
-            sizes=$OPTARG
+        f)
+            dataset_file=$OPTARG
             ;;
         i)
-            ip=$OPTARG
+            ip_1=$OPTARG
+            ;;
+        j)
+            ip_2=$OPTARG
             ;;
         p)
-            port=$OPTARG
+            port_1=$OPTARG
             ;;
-        c)
-            connector=$OPTARG
+        q)
+            port_2=$OPTARG
             ;;
-        b)
-            device=$OPTARG
+        l)
+            log_dir=$OPTARG
             ;;
         s)
             delimiter=$OPTARG
             ;;
         \?)
             echo "Invalid argument: -$OPTARG" >&2
-            echo "Usage: $0 -m <model_path> -a <served-model-name> -d <result_output_directory> -l <context_lengths> -i <LLM server ip> -p <LLM server port> -c <connector to use in UCM> -b <backend compute device> [-s <special delimiter in CacheBlend>]"
+            echo "Usage: $0 -m <model_path> -a <served-model-name> -d <result_output_directory> -f <dataset_file> -i <LLM server ip> -p <LLM server port> [-s <special delimiter in CacheBlend>]"
             exit 1
             ;;
         :)
             echo "Option -$OPTARG needs an argument" >&2
-            echo "Usage: $0 -m <model_path> -a <served-model-name> -d <result_output_directory> -l <context_lengths> -i <LLM server ip> -p <LLM server port> -c <connector to use in UCM> -b <backend compute device> [-s <special delimiter in CacheBlend>]"
+            echo "Usage: $0 -m <model_path> -a <served-model-name> -d <result_output_directory> -f <dataset_file> -i <LLM server ip> -p <LLM server port> [-s <special delimiter in CacheBlend>]"
             exit 1
             ;;
     esac
@@ -54,56 +58,82 @@ done
 
 shift $((OPTIND-1))
 
-if [ ! -d "$results_dir" ]; then
-    mkdir -p "$results_dir"
-    if [ $? -ne 0 ]; then
-        echo "mkdir $results_dir failed"
-    fi
+if [ -d "$results_dir" ]; then
+    rm -rf "$results_dir"
 fi
 
-IFS=',' read -r -a lengths <<< "$sizes"
+mkdir -p "$results_dir"
+if [ $? -ne 0 ]; then
+    echo "mkdir $results_dir failed"
+    exit 1
+fi
 
-allowed_values=(2 4 8 16 32 64)
+if [ -d "$log_dir" ]; then
+    rm -rf "$log_dir"
+fi
 
-for length in "${lengths[@]}"; do
-    is_valid=false
-    for allowed in "${allowed_values[@]}"; do
-        if [ "$length" -eq "$allowed" ]; then
-            is_valid=true
-            break
-        fi
-    done
-    if [ "$is_valid" == false ]; then
-        echo "context length $length is invalid. Supported lengths: 2/4/8/16/32/64. Use comma to separate different lengths, e.g. -l 2,4,8,16"
-        exit 1
-    fi
-done
+mkdir -p "$log_dir"
+if [ $? -ne 0 ]; then
+    echo "mkdir $log_dir failed"
+    exit 1
+fi
+
+# ===== 第一个服务，裸推 =====
+{
+    export OPENAI_API_KEY="EMPTY"
+    export OPENAI_API_BASE="http://${ip_1}:${port_1}/v1"
+
+    python_command=(python token_benchmark_ray.py
+                    --model "$model_alias"
+                    --model-path "$model_path"
+                    --mean-output-tokens 100
+                    --results-dir "$results_dir"
+                    --llm-api openai
+                    --dataset-file-name "$dataset_file")
+
+    python warm_up.py --model "$model_alias" --ip "$ip_1" --port "$port_1"
+    "${python_command[@]}" --is-raw-reasoning
+    
+} > "${log_dir}/raw_reasoning.txt" 2>&1 &
+
+pid1=$!
+
+# ===== 第二个服务，使用KVCache =====
+{
+    export OPENAI_API_KEY="EMPTY"
+    export OPENAI_API_BASE="http://${ip_2}:${port_2}/v1"
+
+    python_command=(python token_benchmark_ray.py
+                    --model "$model_alias"
+                    --model-path "$model_path"
+                    --mean-output-tokens 100
+                    --results-dir "$results_dir"
+                    --llm-api openai
+                    --dataset-file-name "$dataset_file")
+
+    [[ -n "$delimiter" ]] && python_command+=(--use-delimiter --delimiter "$delimiter")
+
+    "${python_command[@]}" --is-dump
+    "${python_command[@]}"
+
+} > "${log_dir}/use_cache.txt" 2>&1 &
+
+pid2=$!
+
+wait "$pid1"
+status1=$?
+wait "$pid2"
+status2=$?
+
+if (( status1 || status2 )); then
+    echo "One or both services failed!"
+    exit 1
+fi
+
+# 画图的逻辑之后要改，先删掉。
+# python plot_doc_qa.py --context-lengths $sizes --result-path $results_dir --model-path $model_path
 
 export OPENAI_API_KEY="EMPTY"
-export OPENAI_API_BASE="http://${ip}:${port}/v1"
+export OPENAI_API_BASE="http://${ip_2}:${port_2}/v1"
 
-python warm_up.py --model ${model_alias} --ip ${ip} --port ${port}
-
-model_name=$(basename "$model_path")
-
-for length in "${lengths[@]}"; do
-
-    doc_qa_result_file_path="$results_dir/docqa_TTFT_${length}k_${model_name}_${connector}_connector_${device}.jsonl"
-    if [ -f "$doc_qa_result_file_path" ]; then
-        rm "$doc_qa_result_file_path"
-    fi
-
-    python_command="python token_benchmark_ray.py --model $model_alias --model-path $model_path --mean-output-tokens 10 --stddev-output-tokens 1 --timeout 600 --num-concurrent-requests 1 --results-dir $results_dir --llm-api openai --context-length $length --scenario doc-qa --connector $connector --device $device"
-
-    if [ "$delimiter" != "" ]; then
-        python_command="$python_command --use-delimiter --delimiter \"${delimiter}\""
-    fi
-
-    eval "${python_command} --is-dump"
-    eval "${python_command}"
-
-    echo "TTFT results with length ${length}k have been saved into file $doc_qa_result_file_path"
-
-done
-
-python plot_doc_qa.py --context-lengths $sizes --result-path $results_dir --model-path $model_path --connector $connector --device $device
+python calculate_similarity.py --dataset-file-name $dataset_file --result-path $results_dir --model-path $model_path --model-alias $model_alias

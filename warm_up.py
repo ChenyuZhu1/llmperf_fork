@@ -5,7 +5,7 @@ import requests
 
 def run(ip: str, port: str, model: str):
     url = f"http://{ip}:{port}/v1/chat/completions"
-    data = {"model": model, "messages": [{"role": "user", "content": "Hello"}]}
+    data = {"model": model, "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 1}
 
     headers = {"Content-Type": "application/json"}
 
